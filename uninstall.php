@@ -2,49 +2,53 @@
 /**
  * Uninstall script for Easy XML Sitemap
  *
- * This file is executed when the plugin is deleted via WordPress admin.
- * It removes all plugin data from the database.
+ * Removes all plugin data from the database when the plugin is deleted.
  *
  * @package EasyXMLSitemap
  */
 
-// If uninstall not called from WordPress, exit.
 if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
-    exit;
+	exit;
 }
 
 /**
- * Run uninstall for a single site.
+ * Remove plugin data for the current site.
  */
 function easy_xml_sitemap_uninstall_single_site() {
-    // Remove plugin settings option.
-    delete_option( 'easy_xml_sitemap_settings' );
+	global $wpdb;
 
-    // Remove post meta (exclusion flags) from all posts and pages.
-    if ( function_exists( 'delete_post_meta_by_key' ) ) {
-        delete_post_meta_by_key( '_easy_xml_sitemap_exclude' );
-    }
+	delete_option( 'easy_xml_sitemap_settings' );
+	delete_option( 'easy_xml_sitemap_stats' );
+	delete_option( 'easy_xml_sitemap_version' );
+	delete_option( 'easy_xml_sitemap_cache_ver' );
 
-    // Best effort: remove any scheduled events related to the plugin.
-    wp_clear_scheduled_hook( 'easy_xml_sitemap_cleanup' );
+	delete_post_meta_by_key( '_easy_xml_sitemap_exclude' );
+
+	wp_clear_scheduled_hook( 'easy_xml_sitemap_do_ping' );
+
+	// Cached sitemaps (transients) and their timeouts.
+	// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+	$wpdb->query(
+		$wpdb->prepare(
+			"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s",
+			$wpdb->esc_like( '_transient_easy_xml_sitemap_' ) . '%',
+			$wpdb->esc_like( '_transient_timeout_easy_xml_sitemap_' ) . '%'
+		)
+	);
+	// phpcs:enable
+
+	// Rebuild rewrite rules without the sitemap endpoints.
+	delete_option( 'rewrite_rules' );
 }
 
-// Multisite handling.
 if ( is_multisite() ) {
-    $easy_xml_sitemap_sites = get_sites(
-        array(
-            'fields' => 'ids',
-        )
-    );
+	$easy_xml_sitemap_sites = get_sites( array( 'fields' => 'ids' ) );
 
-    foreach ( $easy_xml_sitemap_sites as $easy_xml_sitemap_site_id ) {
-        switch_to_blog( $easy_xml_sitemap_site_id );
-        easy_xml_sitemap_uninstall_single_site();
-        restore_current_blog();
-    }
+	foreach ( $easy_xml_sitemap_sites as $easy_xml_sitemap_site_id ) {
+		switch_to_blog( $easy_xml_sitemap_site_id );
+		easy_xml_sitemap_uninstall_single_site();
+		restore_current_blog();
+	}
 } else {
-    easy_xml_sitemap_uninstall_single_site();
+	easy_xml_sitemap_uninstall_single_site();
 }
-
-// Flush rewrite rules to clean up endpoints.
-flush_rewrite_rules();

@@ -15,6 +15,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.2.0] - 2026-12-19
+
+### Fixed
+- Rewrite rules for `/sitemap.xml` and `/easy-sitemap/*` were never registered on normal requests (the controller was created after the hook it relied on), so sitemaps returned 404 once rules were flushed
+- Unchecked checkboxes in settings were never saved as off
+- Cache for months 1-9 was not invalidated (key mismatch); CPT sitemap caches were never invalidated
+- Disabled sitemap types were still served on legacy URLs
+- CPT slugs containing a hyphen returned 404
+- Invalid XML for HTML entities in titles, empty `<loc>`, `WP_Error` from `get_term_link()`
+- YouTube `player_loc` now uses the embed URL; `data-src` no longer matched as image
+- N+1 queries for the exclusion meta
+- Deactivation now removes the rewrite rules; uninstall removes stats, cache and version options
+
+### Changed
+- Removed the search engine ping feature (Google and Bing endpoints are retired)
+- Single exclusion meta box for all public post types (removed the unused block editor script)
+- `lastmod` omitted when unknown
+- Cache invalidation via version key instead of direct SQL
+- Requires WordPress 6.0 and PHP 7.4; tested up to 7.2
+
+### Added
+- Status warning when the URL limit is reached; `easy_xml_sitemap_max_urls` filter
+- `.distignore` so dev files are not deployed to WordPress.org
+
+### Removed
+- Unused, non-loaded class files
+
+---
+
 ## [2.0.0] - 2025-12-19
 
 ### Added

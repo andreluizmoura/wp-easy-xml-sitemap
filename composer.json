@@ -1,7 +1,7 @@
 {
     "name": "andremoura/easy-xml-sitemap",
-    "description": "Lightweight, modular XML sitemap generator for WordPress with support for posts, pages, taxonomies, and Google News.",
-    "version": "1.1.0",
+    "description": "Lightweight, modular XML sitemap generator for WordPress.",
+    "version": "2.2.0",
     "type": "wordpress-plugin",
     "keywords": [
         "wordpress",

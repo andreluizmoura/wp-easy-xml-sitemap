@@ -11,14 +11,34 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+/**
+ * Routes sitemap URLs to the XML renderer.
+ */
 class Sitemap_Controller {
 
+	/**
+	 * Singleton instance.
+	 *
+	 * @var Sitemap_Controller|null
+	 */
 	private static $instance = null;
 
 	const SITEMAP_SLUG = 'easy-sitemap';
 	const OPTION_NAME  = 'easy_xml_sitemap_settings';
 	const STATS_NAME   = 'easy_xml_sitemap_stats';
 
+	/**
+	 * Legacy fixed endpoints.
+	 *
+	 * @var string[]
+	 */
+	private $legacy = array( 'pages', 'tags', 'categories', 'general', 'news' );
+
+	/**
+	 * Get singleton.
+	 *
+	 * @return Sitemap_Controller
+	 */
 	public static function get_instance() {
 		if ( null === self::$instance ) {
 			self::$instance = new self();
@@ -26,44 +46,28 @@ class Sitemap_Controller {
 		return self::$instance;
 	}
 
+	/**
+	 * Constructor.
+	 */
 	private function __construct() {
-		// Register rewrites early
 		add_action( 'init', array( $this, 'register_rewrite_rules' ), 1 );
-
 		add_filter( 'query_vars', array( $this, 'add_query_vars' ) );
-
-		/**
-		 * Fallback handler by path:
-		 * Even if rewrite rules don't match, this will serve the XML for known endpoints.
-		 */
-		add_action( 'template_redirect', array( $this, 'handle_direct_path_requests' ), 0 );
-
-		// Normal handler via query vars (when rewrites match)
 		add_action( 'template_redirect', array( $this, 'handle_sitemap_request' ), 1 );
 	}
 
+	/**
+	 * Register rewrite rules.
+	 */
 	public function register_rewrite_rules() {
 		$slug = self::SITEMAP_SLUG;
 
-		// Nova rota principal: /sitemap.xml
-		add_rewrite_rule(
-			'^sitemap\.xml$',
-			'index.php?easy_sitemap_type=sitemap-index',
-			'top'
-		);
+		// Main sitemap index.
+		add_rewrite_rule( '^sitemap\.xml$', 'index.php?easy_sitemap_type=sitemap-index', 'top' );
 
-		// Rota legacy: /easy-sitemap/sitemap.xml (mantida para compatibilidade)
-		add_rewrite_rule(
-			'^' . $slug . '/sitemap\.xml$',
-			'index.php?easy_sitemap_type=sitemap-index',
-			'top'
-		);
+		// Legacy index location.
+		add_rewrite_rule( '^' . $slug . '/sitemap\.xml$', 'index.php?easy_sitemap_type=sitemap-index', 'top' );
 
-		add_rewrite_rule(
-			'^' . $slug . '/posts-index\.xml$',
-			'index.php?easy_sitemap_type=posts-index',
-			'top'
-		);
+		add_rewrite_rule( '^' . $slug . '/posts-index\.xml$', 'index.php?easy_sitemap_type=posts-index', 'top' );
 
 		add_rewrite_rule(
 			'^' . $slug . '/posts-([0-9]{4})-([0-9]{2})\.xml$',
@@ -83,14 +87,21 @@ class Sitemap_Controller {
 			'top'
 		);
 
-		// Generic must be bottom
+		// Generic rule: keep it last among these rules. It must be 'top' because the core
+		// page rule would otherwise capture URLs such as /easy-sitemap/pages.xml first.
 		add_rewrite_rule(
 			'^' . $slug . '/([a-z0-9_-]+)\.xml$',
 			'index.php?easy_sitemap_type=generic&easy_sitemap_generic=$matches[1]',
-			'bottom'
+			'top'
 		);
 	}
 
+	/**
+	 * Register query vars.
+	 *
+	 * @param string[] $vars Query vars.
+	 * @return string[]
+	 */
 	public function add_query_vars( $vars ) {
 		$vars[] = 'easy_sitemap_type';
 		$vars[] = 'easy_sitemap_year';
@@ -102,140 +113,13 @@ class Sitemap_Controller {
 	}
 
 	/**
-	 * Fallback: serve sitemap by matching REQUEST_URI path.
-	 * This bypasses the rewrite system entirely.
+	 * Serve the requested sitemap.
 	 */
-	public function handle_direct_path_requests() {
-		if ( empty( $_SERVER['REQUEST_URI'] ) ) {
-			return;
-		}
-
-		$req_path = wp_parse_url( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ), PHP_URL_PATH );
-		if ( ! $req_path ) {
-			return;
-		}
-
-		// If WP is in a subdirectory, home_url() includes that path.
-		$home_path = wp_parse_url( home_url( '/' ), PHP_URL_PATH );
-		$home_path = $home_path ? rtrim( $home_path, '/' ) : '';
-
-		// Normalize: remove home path prefix if present.
-		if ( $home_path && 0 === strpos( $req_path, $home_path ) ) {
-			$req_path = substr( $req_path, strlen( $home_path ) );
-			if ( '' === $req_path ) {
-				$req_path = '/';
-			}
-		}
-
-		// Nova rota principal: /sitemap.xml
-		if ( '/sitemap.xml' === $req_path ) {
-			self::record_hit_stat( 'sitemap-index' );
-			$this->serve_sitemap( 'sitemap-index' );
-		}
-
-		// Rota legacy: /easy-sitemap/sitemap.xml
-		$base = '/' . self::SITEMAP_SLUG . '/';
-
-		if ( 0 !== strpos( $req_path, $base ) ) {
-			return;
-		}
-
-		$leaf = substr( $req_path, strlen( $base ) ); // e.g. sitemap.xml
-		if ( empty( $leaf ) ) {
-			return;
-		}
-
-		// Known fixed endpoints
-		if ( 'sitemap.xml' === $leaf ) {
-			self::record_hit_stat( 'sitemap-index' );
-			$this->serve_sitemap( 'sitemap-index' );
-		}
-		if ( 'posts-index.xml' === $leaf ) {
-			self::record_hit_stat( 'posts-index' );
-			$this->serve_sitemap( 'posts-index' );
-		}
-		if ( 'pages.xml' === $leaf ) {
-			self::record_hit_stat( 'pages' );
-			$this->serve_sitemap( 'pages' );
-		}
-		if ( 'tags.xml' === $leaf ) {
-			self::record_hit_stat( 'tags' );
-			$this->serve_sitemap( 'tags' );
-		}
-		if ( 'categories.xml' === $leaf ) {
-			self::record_hit_stat( 'categories' );
-			$this->serve_sitemap( 'categories' );
-		}
-		if ( 'general.xml' === $leaf ) {
-			self::record_hit_stat( 'general' );
-			$this->serve_sitemap( 'general' );
-		}
-		if ( 'news.xml' === $leaf ) {
-			self::record_hit_stat( 'news' );
-			$this->serve_sitemap( 'news' );
-		}
-
-		// posts-YYYY-MM.xml
-		if ( preg_match( '/^posts\-([0-9]{4})\-([0-9]{2})\.xml$/', $leaf, $m ) ) {
-			$year  = (int) $m[1];
-			$month = (int) $m[2];
-			if ( $this->validate_year_month( $year, $month ) ) {
-				self::record_hit_stat( 'posts-date' );
-				$this->serve_sitemap( 'posts-date', array( 'year' => $year, 'month' => $month ) );
-			}
-			$this->send_404();
-		}
-
-		// posts-{category}.xml
-		if ( preg_match( '/^posts\-([a-z0-9\-]+)\.xml$/', $leaf, $m ) ) {
-			$cat = sanitize_title( $m[1] );
-			if ( $cat && get_category_by_slug( $cat ) ) {
-				self::record_hit_stat( 'posts-category' );
-				$this->serve_sitemap( 'posts-category', array( 'cat' => $cat ) );
-			}
-			$this->send_404();
-		}
-
-		// {posttype}-index.xml
-		if ( preg_match( '/^([a-z0-9\_]+)\-index\.xml$/', $leaf, $m ) ) {
-			$pt = sanitize_key( $m[1] );
-			if ( $pt && $this->is_valid_public_post_type( $pt ) && $this->is_post_type_enabled( $pt ) ) {
-				self::record_hit_stat( 'posttype-index' );
-				$this->serve_sitemap( 'posttype-index', array( 'post_type' => $pt ) );
-			}
-			$this->send_404();
-		}
-
-		// {posttype}.xml or other generic leaf
-		if ( preg_match( '/^([a-z0-9\_]+)\.xml$/', $leaf, $m ) ) {
-			$generic = sanitize_key( $m[1] );
-
-			$legacy = array( 'pages', 'tags', 'categories', 'general', 'news' );
-			if ( in_array( $generic, $legacy, true ) ) {
-				// already handled above
-				return;
-			}
-
-			if ( $generic && $this->is_valid_public_post_type( $generic ) && $this->is_post_type_enabled( $generic ) ) {
-				self::record_hit_stat( 'posttype' );
-				$this->serve_sitemap( 'posttype', array( 'post_type' => $generic ) );
-			}
-
-			// Unknown generic
-			$this->send_404();
-		}
-
-		// If it starts with /easy-sitemap/ but doesn't match anything, 404.
-		$this->send_404();
-	}
-
 	public function handle_sitemap_request() {
 		$type = get_query_var( 'easy_sitemap_type', '' );
 		if ( empty( $type ) ) {
 			return;
 		}
-
-		self::record_hit_stat( $type );
 
 		switch ( $type ) {
 			case 'sitemap-index':
@@ -243,21 +127,30 @@ class Sitemap_Controller {
 				break;
 
 			case 'posts-index':
+				if ( ! $this->is_post_type_enabled( 'post' ) ) {
+					$this->send_404();
+				}
 				$this->serve_sitemap( 'posts-index' );
 				break;
 
 			case 'posts-date':
 				$year  = get_query_var( 'easy_sitemap_year', '' );
 				$month = get_query_var( 'easy_sitemap_month', '' );
-				if ( ! $this->validate_year_month( $year, $month ) ) {
+				if ( ! $this->is_post_type_enabled( 'post' ) || ! $this->validate_year_month( $year, $month ) ) {
 					$this->send_404();
 				}
-				$this->serve_sitemap( 'posts-date', array( 'year' => (int) $year, 'month' => (int) $month ) );
+				$this->serve_sitemap(
+					'posts-date',
+					array(
+						'year'  => (int) $year,
+						'month' => (int) $month,
+					)
+				);
 				break;
 
 			case 'posts-category':
 				$slug = sanitize_title( (string) get_query_var( 'easy_sitemap_cat', '' ) );
-				if ( empty( $slug ) || ! get_category_by_slug( $slug ) ) {
+				if ( ! $this->is_post_type_enabled( 'post' ) || empty( $slug ) || ! get_category_by_slug( $slug ) ) {
 					$this->send_404();
 				}
 				$this->serve_sitemap( 'posts-category', array( 'cat' => $slug ) );
@@ -277,8 +170,7 @@ class Sitemap_Controller {
 					$this->send_404();
 				}
 
-				$legacy = array( 'pages', 'tags', 'categories', 'general', 'news' );
-				if ( in_array( $generic, $legacy, true ) ) {
+				if ( in_array( $generic, $this->legacy, true ) ) {
 					if ( ! $this->is_sitemap_enabled( $generic ) ) {
 						$this->send_404();
 					}
@@ -302,34 +194,40 @@ class Sitemap_Controller {
 		}
 	}
 
+	/**
+	 * Validate year and month.
+	 *
+	 * @param mixed $year  Year.
+	 * @param mixed $month Month.
+	 * @return bool
+	 */
 	private function validate_year_month( $year, $month ) {
 		$y = (int) $year;
 		$m = (int) $month;
-		if ( $y < 1970 || $y > 2100 ) {
-			return false;
-		}
-		if ( $m < 1 || $m > 12 ) {
-			return false;
-		}
-		return true;
+		return ( $y >= 1970 && $y <= 2100 && $m >= 1 && $m <= 12 );
 	}
 
+	/**
+	 * Generate (or fetch from cache) and output a sitemap.
+	 *
+	 * @param string $type Sitemap type.
+	 * @param array  $args Extra arguments.
+	 */
 	private function serve_sitemap( $type, $args = array() ) {
 		$cache_key = $type;
 
 		if ( 'posts-date' === $type && isset( $args['year'], $args['month'] ) ) {
-			$cache_key .= '-' . (int) $args['year'] . '-' . (int) $args['month'];
+			$cache_key .= '-' . sprintf( '%04d-%02d', (int) $args['year'], (int) $args['month'] );
 		} elseif ( 'posts-category' === $type && isset( $args['cat'] ) ) {
 			$cache_key .= '-' . sanitize_key( (string) $args['cat'] );
-		} elseif ( 'posttype-index' === $type && isset( $args['post_type'] ) ) {
-			$cache_key .= '-' . sanitize_key( (string) $args['post_type'] );
-		} elseif ( 'posttype' === $type && isset( $args['post_type'] ) ) {
+		} elseif ( ( 'posttype-index' === $type || 'posttype' === $type ) && isset( $args['post_type'] ) ) {
 			$cache_key .= '-' . sanitize_key( (string) $args['post_type'] );
 		}
 
 		$xml = Cache::get( $cache_key );
 
 		if ( false === $xml ) {
+			XML_Renderer::reset_state();
 			$start = microtime( true );
 
 			$xml = $this->generate_sitemap_xml( $type, $args );
@@ -338,15 +236,24 @@ class Sitemap_Controller {
 
 			if ( ! empty( $xml ) ) {
 				Cache::set( $cache_key, $xml );
-				self::record_generation_stat( (int) XML_Renderer::get_last_count(), $duration_ms );
+				self::record_generation_stat( XML_Renderer::get_last_count(), $duration_ms, XML_Renderer::was_truncated() );
 			}
 		}
 
+		self::record_hit_stat( $type );
+
 		$this->send_xml_headers();
-		echo $xml; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		echo $xml; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML escaped in XML_Renderer.
 		exit;
 	}
 
+	/**
+	 * Build the XML for a type.
+	 *
+	 * @param string $type Sitemap type.
+	 * @param array  $args Extra arguments.
+	 * @return string
+	 */
 	private function generate_sitemap_xml( $type, $args = array() ) {
 		switch ( $type ) {
 			case 'sitemap-index':
@@ -376,23 +283,41 @@ class Sitemap_Controller {
 		}
 	}
 
+	/**
+	 * Whether a legacy sitemap type is enabled.
+	 *
+	 * @param string $sitemap_type Type (pages, tags, categories, general, news).
+	 * @return bool
+	 */
 	private function is_sitemap_enabled( $sitemap_type ) {
 		$settings = get_option( self::OPTION_NAME, array() );
 		$key      = 'enable_' . $sitemap_type;
-		return isset( $settings[ $key ] ) ? (bool) $settings[ $key ] : true;
+		$default  = ( 'news' === $sitemap_type ) ? false : true;
+		return isset( $settings[ $key ] ) ? (bool) $settings[ $key ] : $default;
 	}
 
+	/**
+	 * Whether a post type is public (and not an attachment).
+	 *
+	 * @param string $post_type Post type.
+	 * @return bool
+	 */
 	private function is_valid_public_post_type( $post_type ) {
 		$obj = get_post_type_object( $post_type );
 		return ( $obj && ! empty( $obj->public ) && 'attachment' !== $post_type );
 	}
 
+	/**
+	 * Whether a post type is enabled in the settings.
+	 *
+	 * @param string $post_type Post type.
+	 * @return bool
+	 */
 	private function is_post_type_enabled( $post_type ) {
 		$settings = get_option( self::OPTION_NAME, array() );
 		if ( isset( $settings['post_types'] ) && is_array( $settings['post_types'] ) ) {
 			return ! empty( $settings['post_types'][ $post_type ] );
 		}
-		// legacy fallback
 		if ( 'post' === $post_type ) {
 			return isset( $settings['enable_posts'] ) ? (bool) $settings['enable_posts'] : true;
 		}
@@ -402,6 +327,9 @@ class Sitemap_Controller {
 		return false;
 	}
 
+	/**
+	 * Send XML headers.
+	 */
 	private function send_xml_headers() {
 		if ( headers_sent() ) {
 			return;
@@ -410,16 +338,15 @@ class Sitemap_Controller {
 		header( 'Content-Type: application/xml; charset=UTF-8' );
 		header( 'X-Robots-Tag: noindex, follow', true );
 
-		$cache_duration = $this->get_cache_duration();
+		$settings       = get_option( self::OPTION_NAME, array() );
+		$cache_duration = isset( $settings['cache_duration'] ) ? absint( $settings['cache_duration'] ) : 3600;
 		header( 'Cache-Control: max-age=' . $cache_duration );
 		header( 'Expires: ' . gmdate( 'D, d M Y H:i:s', time() + $cache_duration ) . ' GMT' );
 	}
 
-	private function get_cache_duration() {
-		$settings = get_option( self::OPTION_NAME, array() );
-		return isset( $settings['cache_duration'] ) ? absint( $settings['cache_duration'] ) : 3600;
-	}
-
+	/**
+	 * Render the theme's 404 page and stop.
+	 */
 	private function send_404() {
 		global $wp_query;
 		$wp_query->set_404();
@@ -434,8 +361,18 @@ class Sitemap_Controller {
 		exit;
 	}
 
+	/**
+	 * Count a sitemap request.
+	 *
+	 * @param string $type Sitemap type.
+	 */
 	public static function record_hit_stat( $type ) {
 		$stats = get_option( self::STATS_NAME, array() );
+		if ( ! is_array( $stats ) ) {
+			$stats = array();
+		}
+		$type = sanitize_key( (string) $type );
+
 		$stats['hits_total'] = isset( $stats['hits_total'] ) ? (int) $stats['hits_total'] + 1 : 1;
 
 		if ( ! isset( $stats['hits_by_type'] ) || ! is_array( $stats['hits_by_type'] ) ) {
@@ -443,34 +380,37 @@ class Sitemap_Controller {
 		}
 		$stats['hits_by_type'][ $type ] = isset( $stats['hits_by_type'][ $type ] ) ? (int) $stats['hits_by_type'][ $type ] + 1 : 1;
 
-		update_option( self::STATS_NAME, $stats );
+		// Not autoloaded: this option is written on every crawler request.
+		update_option( self::STATS_NAME, $stats, false );
 	}
 
-	public static function record_generation_stat( $total_urls, $duration_ms ) {
+	/**
+	 * Store stats about the last generation.
+	 *
+	 * @param int  $total_urls  Number of entries.
+	 * @param int  $duration_ms Generation time.
+	 * @param bool $truncated   Whether the URL limit was reached.
+	 */
+	public static function record_generation_stat( $total_urls, $duration_ms, $truncated = false ) {
 		$stats = get_option( self::STATS_NAME, array() );
+		if ( ! is_array( $stats ) ) {
+			$stats = array();
+		}
 		$stats['last_generated']  = current_time( 'mysql' );
 		$stats['last_total_urls'] = (int) $total_urls;
 		$stats['last_gen_time']   = (int) $duration_ms;
-		update_option( self::STATS_NAME, $stats );
-	}
-
-	public static function record_ping_stat( $engine, $status ) {
-		$stats = get_option( self::STATS_NAME, array() );
-		$stats['last_ping']        = current_time( 'mysql' );
-		$stats['last_ping_engine'] = sanitize_text_field( (string) $engine );
-		$stats['last_ping_status'] = sanitize_text_field( (string) $status );
-		update_option( self::STATS_NAME, $stats );
+		$stats['last_truncated']  = (bool) $truncated;
+		update_option( self::STATS_NAME, $stats, false );
 	}
 
 	/**
 	 * Build a sitemap URL for a given type.
 	 *
-	 * @param string $type Sitemap type slug (e.g. 'posts-index', 'pages', 'news').
+	 * @param string $type Sitemap type slug.
 	 * @return string
 	 */
 	public static function get_sitemap_url( $type ) {
 		$type = sanitize_key( (string) $type );
 		return home_url( '/' . self::SITEMAP_SLUG . '/' . $type . '.xml' );
 	}
-
 }

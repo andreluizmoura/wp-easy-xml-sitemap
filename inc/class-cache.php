@@ -7,248 +7,174 @@
 
 namespace EasyXMLSitemap;
 
-// Prevent direct access
 if ( ! defined( 'ABSPATH' ) ) {
-    exit;
+	exit;
 }
 
 /**
- * Cache class - handles storing and retrieving generated sitemap XML
+ * Cache class - stores generated sitemap XML in transients.
+ *
+ * Invalidation uses a version number that is part of every cache key. Bumping the
+ * version makes all previous entries unreachable (they expire on their own), which
+ * works with and without a persistent object cache and needs no direct SQL.
  */
 class Cache {
 
-    /**
-     * Cache key prefix to avoid conflicts
-     */
-    const CACHE_PREFIX = 'easy_xml_sitemap_';
+	const CACHE_PREFIX   = 'easy_xml_sitemap_';
+	const VERSION_OPTION = 'easy_xml_sitemap_cache_ver';
 
-    /**
-     * Get cached sitemap XML
-     *
-     * @param string $sitemap_type Type of sitemap (posts, pages, tags, categories, general, news, sitemap-index)
-     * @return string|false Returns cached XML string or false if not found/expired
-     */
-    public static function get( $sitemap_type ) {
-        $cache_key = self::get_cache_key( $sitemap_type );
-        return get_transient( $cache_key );
-    }
+	/**
+	 * Whether the version was already bumped in this request.
+	 *
+	 * @var bool
+	 */
+	private static $bumped = false;
 
-    /**
-     * Store sitemap XML in cache
-     *
-     * @param string $sitemap_type Type of sitemap
-     * @param string $xml_content  The XML content to cache
-     * @return bool True on success, false on failure
-     */
-    public static function set( $sitemap_type, $xml_content ) {
-        $cache_key = self::get_cache_key( $sitemap_type );
-        $duration  = self::get_cache_duration();
-        
-        return set_transient( $cache_key, $xml_content, $duration );
-    }
+	/**
+	 * Get cached sitemap XML.
+	 *
+	 * @param string $sitemap_type Cache identifier.
+	 * @return string|false
+	 */
+	public static function get( $sitemap_type ) {
+		return get_transient( self::get_cache_key( $sitemap_type ) );
+	}
 
-    /**
-     * Clear cache for a specific sitemap type
-     *
-     * @param string $sitemap_type Type of sitemap
-     * @return bool True on success
-     */
-    public static function clear( $sitemap_type ) {
-        $cache_key = self::get_cache_key( $sitemap_type );
-        return delete_transient( $cache_key );
-    }
+	/**
+	 * Store sitemap XML in cache.
+	 *
+	 * @param string $sitemap_type Cache identifier.
+	 * @param string $xml_content  XML content.
+	 * @return bool
+	 */
+	public static function set( $sitemap_type, $xml_content ) {
+		return set_transient( self::get_cache_key( $sitemap_type ), $xml_content, self::get_cache_duration() );
+	}
 
-    /**
-     * Clear all sitemap caches
-     *
-     * @return void
-     */
-    public static function clear_all() {
-        $sitemap_types = array( 
-            'posts', 
-            'posts-index',
-            'pages', 
-            'tags', 
-            'categories', 
-            'general', 
-            'news', 
-            'sitemap-index' 
-        );
-        
-        foreach ( $sitemap_types as $type ) {
-            self::clear( $type );
-        }
-        
-        // Clear dynamic caches (posts-date-*, posts-category-*)
-        global $wpdb;
-        
-        $pattern_date = $wpdb->esc_like( '_transient_' . self::CACHE_PREFIX . 'posts-date-' ) . '%';
-        $pattern_cat = $wpdb->esc_like( '_transient_' . self::CACHE_PREFIX . 'posts-category-' ) . '%';
-        
-        $wpdb->query(
-            $wpdb->prepare(
-                "DELETE FROM {$wpdb->options} 
-                WHERE option_name LIKE %s 
-                OR option_name LIKE %s",
-                $pattern_date,
-                $pattern_cat
-            )
-        );
-        
-        // Clear timeout transients too
-        $pattern_date_timeout = $wpdb->esc_like( '_transient_timeout_' . self::CACHE_PREFIX . 'posts-date-' ) . '%';
-        $pattern_cat_timeout = $wpdb->esc_like( '_transient_timeout_' . self::CACHE_PREFIX . 'posts-category-' ) . '%';
-        
-        $wpdb->query(
-            $wpdb->prepare(
-                "DELETE FROM {$wpdb->options} 
-                WHERE option_name LIKE %s 
-                OR option_name LIKE %s",
-                $pattern_date_timeout,
-                $pattern_cat_timeout
-            )
-        );
-    }
+	/**
+	 * Clear cache for one identifier.
+	 *
+	 * @param string $sitemap_type Cache identifier.
+	 * @return bool
+	 */
+	public static function clear( $sitemap_type ) {
+		return delete_transient( self::get_cache_key( $sitemap_type ) );
+	}
 
-    /**
-     * Get cache duration from settings
-     *
-     * @return int Cache duration in seconds
-     */
-    private static function get_cache_duration() {
-        $settings = get_option( 'easy_xml_sitemap_settings', array() );
-        $duration = isset( $settings['cache_duration'] ) ? absint( $settings['cache_duration'] ) : 3600;
-        
-        // Ensure minimum 60 seconds, maximum 1 week
-        $duration = max( 60, min( $duration, 604800 ) );
-        
-        /**
-         * Filter cache duration
-         *
-         * @param int $duration Cache duration in seconds
-         */
-        return apply_filters( 'easy_xml_sitemap_cache_duration', $duration );
-    }
+	/**
+	 * Invalidate every cached sitemap.
+	 *
+	 * @return void
+	 */
+	public static function clear_all() {
+		if ( self::$bumped ) {
+			return;
+		}
+		self::$bumped = true;
 
-    /**
-     * Generate cache key for a sitemap type
-     *
-     * @param string $sitemap_type Type of sitemap
-     * @return string Cache key
-     */
-    private static function get_cache_key( $sitemap_type ) {
-        return self::CACHE_PREFIX . sanitize_key( $sitemap_type );
-    }
+		update_option( self::VERSION_OPTION, (string) microtime( true ), false );
+	}
 
-    /**
-     * Initialize cache invalidation hooks
-     * Called automatically when the plugin loads
-     */
-    public static function init_invalidation_hooks() {
-        // Invalidate on post/page save or delete
-        add_action( 'save_post', array( __CLASS__, 'invalidate_on_post_change' ), 10, 1 );
-        add_action( 'delete_post', array( __CLASS__, 'invalidate_on_post_change' ), 10, 1 );
-        add_action( 'wp_trash_post', array( __CLASS__, 'invalidate_on_post_change' ), 10, 1 );
-        add_action( 'untrash_post', array( __CLASS__, 'invalidate_on_post_change' ), 10, 1 );
-        
-        // Invalidate on term (category/tag) changes
-        add_action( 'created_term', array( __CLASS__, 'invalidate_on_term_change' ), 10, 3 );
-        add_action( 'edited_term', array( __CLASS__, 'invalidate_on_term_change' ), 10, 3 );
-        add_action( 'delete_term', array( __CLASS__, 'invalidate_on_term_change' ), 10, 3 );
-        
-        // Invalidate when post meta changes (for index control)
-        add_action( 'updated_post_meta', array( __CLASS__, 'invalidate_on_meta_change' ), 10, 4 );
-        add_action( 'deleted_post_meta', array( __CLASS__, 'invalidate_on_meta_change' ), 10, 4 );
-    }
+	/**
+	 * Current cache version.
+	 *
+	 * @return string
+	 */
+	private static function get_version() {
+		$version = get_option( self::VERSION_OPTION, '' );
+		if ( '' === $version ) {
+			$version = '1';
+		}
+		return substr( md5( (string) $version ), 0, 8 );
+	}
 
-    /**
-     * Invalidate cache when a post changes
-     *
-     * @param int $post_id Post ID
-     */
-    public static function invalidate_on_post_change( $post_id ) {
-        // Skip autosaves and revisions
-        if ( wp_is_post_autosave( $post_id ) || wp_is_post_revision( $post_id ) ) {
-            return;
-        }
+	/**
+	 * Cache duration in seconds.
+	 *
+	 * @return int
+	 */
+	private static function get_cache_duration() {
+		$settings = get_option( 'easy_xml_sitemap_settings', array() );
+		$duration = isset( $settings['cache_duration'] ) ? absint( $settings['cache_duration'] ) : 3600;
+		$duration = max( 60, min( $duration, 604800 ) );
 
-        $post_type = get_post_type( $post_id );
-        
-        // Clear relevant caches based on post type
-        if ( 'post' === $post_type ) {
-            self::clear( 'posts' );
-            self::clear( 'posts-index' );
-            self::clear( 'tags' );
-            self::clear( 'categories' );
-            self::clear( 'news' );
-            
-            // Clear date-specific cache
-            $post = get_post( $post_id );
-            if ( $post ) {
-                $year = gmdate( 'Y', strtotime( $post->post_date ) );
-                $month = gmdate( 'm', strtotime( $post->post_date ) );
-                self::clear( 'posts-date-' . $year . '-' . $month );
-            }
-            
-            // Clear category-specific caches
-            $categories = get_the_category( $post_id );
-            if ( ! empty( $categories ) ) {
-                foreach ( $categories as $category ) {
-                    self::clear( 'posts-category-' . $category->slug );
-                }
-            }
-            
-        } elseif ( 'page' === $post_type ) {
-            self::clear( 'pages' );
-        }
-        
-        // Always clear general sitemap and sitemap index
-        self::clear( 'general' );
-        self::clear( 'sitemap-index' );
-    }
+		/**
+		 * Filter cache duration.
+		 *
+		 * @param int $duration Cache duration in seconds.
+		 */
+		return (int) apply_filters( 'easy_xml_sitemap_cache_duration', $duration );
+	}
 
-    /**
-     * Invalidate cache when a term (category/tag) changes
-     *
-     * @param int    $term_id  Term ID
-     * @param int    $tt_id    Term taxonomy ID
-     * @param string $taxonomy Taxonomy slug
-     */
-    public static function invalidate_on_term_change( $term_id, $tt_id, $taxonomy ) {
-        if ( 'category' === $taxonomy ) {
-            self::clear( 'categories' );
-            self::clear( 'posts-index' );
-            
-            // Clear category-specific posts cache
-            $term = get_term( $term_id, $taxonomy );
-            if ( $term && ! is_wp_error( $term ) ) {
-                self::clear( 'posts-category-' . $term->slug );
-            }
-            
-        } elseif ( 'post_tag' === $taxonomy ) {
-            self::clear( 'tags' );
-        }
-        
-        // Clear general sitemap and sitemap index
-        self::clear( 'general' );
-        self::clear( 'sitemap-index' );
-    }
+	/**
+	 * Build the transient key.
+	 *
+	 * @param string $sitemap_type Cache identifier.
+	 * @return string
+	 */
+	private static function get_cache_key( $sitemap_type ) {
+		$type = sanitize_key( $sitemap_type );
+		if ( strlen( $type ) > 80 ) {
+			$type = md5( $type );
+		}
+		return self::CACHE_PREFIX . self::get_version() . '_' . $type;
+	}
 
-    /**
-     * Invalidate cache when post meta changes (especially indexing control)
-     *
-     * @param int    $meta_id    Meta ID
-     * @param int    $post_id    Post ID
-     * @param string $meta_key   Meta key
-     * @param mixed  $meta_value Meta value
-     */
-    public static function invalidate_on_meta_change( $meta_id, $post_id, $meta_key, $meta_value ) {
-        // Only invalidate if the index control meta key changed
-        if ( '_easy_xml_sitemap_exclude' === $meta_key ) {
-            self::invalidate_on_post_change( $post_id );
-        }
-    }
+	/**
+	 * Register invalidation hooks.
+	 */
+	public static function init_invalidation_hooks() {
+		add_action( 'save_post', array( __CLASS__, 'invalidate_on_post_change' ), 10, 1 );
+		add_action( 'delete_post', array( __CLASS__, 'invalidate_on_post_change' ), 10, 1 );
+		add_action( 'wp_trash_post', array( __CLASS__, 'invalidate_on_post_change' ), 10, 1 );
+		add_action( 'untrash_post', array( __CLASS__, 'invalidate_on_post_change' ), 10, 1 );
+
+		add_action( 'created_term', array( __CLASS__, 'invalidate_on_term_change' ), 10, 0 );
+		add_action( 'edited_term', array( __CLASS__, 'invalidate_on_term_change' ), 10, 0 );
+		add_action( 'delete_term', array( __CLASS__, 'invalidate_on_term_change' ), 10, 0 );
+
+		add_action( 'added_post_meta', array( __CLASS__, 'invalidate_on_meta_change' ), 10, 3 );
+		add_action( 'updated_post_meta', array( __CLASS__, 'invalidate_on_meta_change' ), 10, 3 );
+		add_action( 'deleted_post_meta', array( __CLASS__, 'invalidate_on_meta_change' ), 10, 3 );
+	}
+
+	/**
+	 * Invalidate when a public post changes.
+	 *
+	 * @param int $post_id Post ID.
+	 */
+	public static function invalidate_on_post_change( $post_id ) {
+		if ( wp_is_post_autosave( $post_id ) || wp_is_post_revision( $post_id ) ) {
+			return;
+		}
+
+		$post_type = get_post_type( $post_id );
+		if ( ! $post_type || ! is_post_type_viewable( $post_type ) ) {
+			return;
+		}
+
+		self::clear_all();
+	}
+
+	/**
+	 * Invalidate when a term changes.
+	 */
+	public static function invalidate_on_term_change() {
+		self::clear_all();
+	}
+
+	/**
+	 * Invalidate when the exclusion flag changes.
+	 *
+	 * @param int    $meta_id  Meta ID.
+	 * @param int    $post_id  Post ID.
+	 * @param string $meta_key Meta key.
+	 */
+	public static function invalidate_on_meta_change( $meta_id, $post_id, $meta_key ) {
+		if ( Post_Meta::META_KEY === $meta_key ) {
+			self::clear_all();
+		}
+	}
 }
 
-// Initialize invalidation hooks
 Cache::init_invalidation_hooks();
