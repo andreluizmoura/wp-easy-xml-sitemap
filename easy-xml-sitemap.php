@@ -3,7 +3,7 @@
  * Plugin Name:       Easy XML Sitemap
  * Plugin URI:        https://wordpress.andremoura.com
  * Description:       Lightweight, modular XML sitemap generator with custom post type support, image/video sitemaps, sitemap index, stats, WP-CLI, and robots.txt integration.
- * Version:           2.2.0
+ * Version:           2.3.0
  * Author:            André Moura
  * Author URI:        https://www.andremoura.com
  * Text Domain:       easy-xml-sitemap
@@ -34,7 +34,7 @@ final class Easy_XML_Sitemap {
 	 */
 	private static $instance = null;
 
-	const VERSION        = '2.2.0';
+	const VERSION        = '2.3.0';
 	const OPTION_NAME    = 'easy_xml_sitemap_settings';
 	const STATS_NAME     = 'easy_xml_sitemap_stats';
 	const VERSION_OPTION = 'easy_xml_sitemap_version';

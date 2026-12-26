@@ -146,6 +146,10 @@ class Admin_Settings {
 		if ( array_key_exists( 'add_to_robots', $merged ) ) {
 			$out['add_to_robots'] = (bool) $merged['add_to_robots'];
 		}
+		if ( array_key_exists( 'urls_per_sitemap', $merged ) ) {
+			$out['urls_per_sitemap'] = max( 100, min( 50000, absint( $merged['urls_per_sitemap'] ) ) );
+		}
+
 		if ( array_key_exists( 'cache_duration', $merged ) ) {
 			$cd                    = absint( $merged['cache_duration'] );
 			$out['cache_duration'] = max( 60, min( 604800, $cd ) );
@@ -523,12 +527,6 @@ class Admin_Settings {
 
 		$hits_total = isset( $stats['hits_total'] ) ? (int) $stats['hits_total'] : 0;
 
-		$truncated = ! empty( $stats['last_truncated'] );
-
-		if ( $truncated ) {
-			echo '<div class="notice notice-warning inline"><p>' . esc_html__( 'The last generated sitemap reached the URL limit (5,000 by default) and some URLs were left out. Split posts by month or category in the Sitemaps tab, or raise the limit with the easy_xml_sitemap_max_urls filter (maximum 50,000).', 'easy-xml-sitemap' ) . '</p></div>';
-		}
-
 		echo '<table class="widefat striped" style="max-width:900px;"><tbody>';
 		echo '<tr><th>' . esc_html__( 'Last generation', 'easy-xml-sitemap' ) . '</th><td>' . esc_html( $last_generated ? $last_generated : '—' ) . '</td></tr>';
 		echo '<tr><th>' . esc_html__( 'URLs in last generation', 'easy-xml-sitemap' ) . '</th><td>' . esc_html( (string) $last_total ) . '</td></tr>';
@@ -560,6 +558,11 @@ class Admin_Settings {
 		$cache = isset( $settings['cache_duration'] ) ? absint( $settings['cache_duration'] ) : 3600;
 		echo '<input type="number" min="60" max="604800" name="' . esc_attr( self::OPTION_NAME ) . '[cache_duration]" value="' . esc_attr( $cache ) . '" />';
 		echo '<br /><span class="description">' . esc_html__( 'Recommended: 3600 (1 hour).', 'easy-xml-sitemap' ) . '</span></p>';
+
+		echo '<p><strong>' . esc_html__( 'URLs per sitemap file', 'easy-xml-sitemap' ) . '</strong><br />';
+		$per_file = isset( $settings['urls_per_sitemap'] ) ? absint( $settings['urls_per_sitemap'] ) : 5000;
+		echo '<input type="number" min="100" max="50000" name="' . esc_attr( self::OPTION_NAME ) . '[urls_per_sitemap]" value="' . esc_attr( $per_file ) . '" />';
+		echo '<br /><span class="description">' . esc_html__( 'Larger lists are split into several sitemap files automatically. Default: 5000. Maximum allowed by search engines: 50000.', 'easy-xml-sitemap' ) . '</span></p>';
 	}
 
 	/**

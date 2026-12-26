@@ -15,6 +15,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.0] - 2026-12-26
+
+### Fixed
+- Google Search Console reported "Nested sitemap index" when posts were split by month or category. `/sitemap.xml` now lists only final sitemaps (months or categories directly), never another index
+
+### Added
+- Every sitemap (posts, pages, custom post types, tags, categories, months, categories) is split automatically into numbered files such as `/easy-sitemap/post/2.xml` when it exceeds the URL limit, so large sites are fully covered
+- "URLs per sitemap file" setting in the Advanced tab (default 5,000, up to 50,000)
+
+### Changed
+- Posts are read in batches of 500 to keep memory use low on sites with hundreds of thousands of posts
+- Sitemap files are ordered by ID so a numbered file keeps the same URLs when older posts are edited
+- Out-of-range pages and unknown categories return 404 instead of an empty sitemap
+
+### Removed
+- The "URL limit reached" Status warning from 2.2.0 (no longer needed)
+
+---
+
 ## [2.2.0] - 2026-12-19
 
 ### Fixed
@@ -36,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Requires WordPress 6.0 and PHP 7.4; tested up to 7.2
 
 ### Added
-- Status warning when the URL limit is reached; `easy_xml_sitemap_max_urls` filter
+- `easy_xml_sitemap_max_urls` filter
 - `.distignore` so dev files are not deployed to WordPress.org
 
 ### Removed

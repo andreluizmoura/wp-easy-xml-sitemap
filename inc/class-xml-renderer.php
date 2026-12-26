@@ -24,18 +24,10 @@ class XML_Renderer {
 	private static $last_count = 0;
 
 	/**
-	 * Whether the last generated sitemap hit the URL limit.
-	 *
-	 * @var bool
-	 */
-	private static $truncated = false;
-
-	/**
 	 * Reset per-generation state.
 	 */
 	public static function reset_state() {
 		self::$last_count = 0;
-		self::$truncated  = false;
 	}
 
 	/**
@@ -48,15 +40,6 @@ class XML_Renderer {
 	}
 
 	/**
-	 * Whether the URL limit truncated the last generated sitemap.
-	 *
-	 * @return bool
-	 */
-	public static function was_truncated() {
-		return (bool) self::$truncated;
-	}
-
-	/**
 	 * Set the entry count.
 	 *
 	 * @param int $n Count.
@@ -66,18 +49,21 @@ class XML_Renderer {
 	}
 
 	/**
-	 * Maximum URLs per sitemap (sitemaps.org allows up to 50,000).
+	 * URLs per sitemap file (sitemaps.org allows up to 50,000).
 	 *
 	 * @return int
 	 */
 	private static function get_max_urls() {
+		$settings = self::get_settings();
+		$max      = isset( $settings['urls_per_sitemap'] ) ? (int) $settings['urls_per_sitemap'] : 5000;
+
 		/**
-		 * Filter the maximum number of URLs in a single sitemap.
+		 * Filter the number of URLs per sitemap file. Larger lists are split into several files.
 		 *
-		 * @param int $max Default 5000. Values are limited to 1-50000.
+		 * @param int $max Default 5000. Values are limited to 100-50000.
 		 */
-		$max = (int) apply_filters( 'easy_xml_sitemap_max_urls', 5000 );
-		return max( 1, min( 50000, $max ) );
+		$max = (int) apply_filters( 'easy_xml_sitemap_max_urls', $max );
+		return max( 100, min( 50000, $max ) );
 	}
 
 	/**
@@ -479,25 +465,32 @@ class XML_Renderer {
 	}
 
 	/**
-	 * Run a post query and render a <urlset>.
+	 * Run a post query and render one page of a <urlset>.
+	 *
+	 * Posts are read in small batches so memory stays flat on very large sites, and
+	 * ordered by ID so a given page keeps the same URLs when older posts are edited.
 	 *
 	 * @param array  $query_args WP_Query arguments.
 	 * @param string $priority   Priority for every entry.
-	 * @return string
+	 * @param int    $page       Page number (1-based).
+	 * @return string XML, or '' when a page after the first has no posts.
 	 */
-	private static function render_posts_urlset( array $query_args, $priority ) {
+	private static function render_posts_urlset( array $query_args, $priority, $page = 1 ) {
 		$with_images = self::include_images_enabled();
 		$with_videos = self::include_videos_enabled();
 		$max         = self::get_max_urls();
+		$page        = max( 1, (int) $page );
+		$start       = ( $page - 1 ) * $max;
+		$batch       = min( 500, $max );
 
-		$xml   = self::get_xml_header( 'standard', $with_images, $with_videos );
+		$body  = '';
 		$count = 0;
+		$seen  = 0;
 
 		$defaults = array(
 			'post_status'            => 'publish',
-			'posts_per_page'         => $max,
-			'orderby'                => 'modified',
-			'order'                  => 'DESC',
+			'orderby'                => 'ID',
+			'order'                  => 'ASC',
 			'no_found_rows'          => true,
 			'ignore_sticky_posts'    => true,
 			// The meta cache is primed in one query; Post_Meta::is_excluded() then costs no extra queries.
@@ -505,72 +498,241 @@ class XML_Renderer {
 			'update_post_term_cache' => false,
 		);
 
-		$q = new \WP_Query( array_merge( $defaults, $query_args ) );
+		while ( $seen < $max ) {
+			$limit = min( $batch, $max - $seen );
+			$q     = new \WP_Query(
+				array_merge(
+					$defaults,
+					$query_args,
+					array(
+						'posts_per_page' => $limit,
+						'offset'         => $start + $seen,
+					)
+				)
+			);
 
-		if ( count( $q->posts ) >= $max ) {
-			self::$truncated = true;
-		}
-
-		foreach ( $q->posts as $post ) {
-			if ( Post_Meta::is_excluded( $post->ID ) ) {
-				continue;
+			if ( empty( $q->posts ) ) {
+				break;
 			}
 
-			$images = $with_images ? self::get_images_for_post( $post->ID, $post->post_content ) : array();
-			$videos = $with_videos ? self::get_videos_for_post( $post ) : array();
-
-			$entry = self::render_url( get_permalink( $post ), self::post_lastmod( $post ), $priority, $images, $videos );
-			if ( '' === $entry ) {
-				continue;
+			if ( $with_images ) {
+				update_post_thumbnail_cache( $q );
 			}
-			$xml .= $entry;
-			++$count;
+
+			foreach ( $q->posts as $post ) {
+				if ( Post_Meta::is_excluded( $post->ID ) ) {
+					continue;
+				}
+
+				$images = $with_images ? self::get_images_for_post( $post->ID, $post->post_content ) : array();
+				$videos = $with_videos ? self::get_videos_for_post( $post ) : array();
+
+				$entry = self::render_url( get_permalink( $post ), self::post_lastmod( $post ), $priority, $images, $videos );
+				if ( '' === $entry ) {
+					continue;
+				}
+				$body .= $entry;
+				++$count;
+			}
+
+			$fetched = count( $q->posts );
+			$seen   += $fetched;
+
+			if ( $fetched < $limit ) {
+				break;
+			}
+
+			// Release the posts loaded by this batch.
+			if ( function_exists( 'wp_cache_flush_runtime' ) ) {
+				wp_cache_flush_runtime();
+			}
 		}
 
-		$xml .= self::get_xml_footer( 'standard' );
+		if ( $page > 1 && 0 === $seen ) {
+			return '';
+		}
+
 		self::set_last_count( $count );
-		return $xml;
+		return self::get_xml_header( 'standard', $with_images, $with_videos ) . $body . self::get_xml_footer( 'standard' );
+	}
+
+	/**
+	 * Number of published posts matching a query (excluded posts included).
+	 *
+	 * @param array $query_args WP_Query arguments.
+	 * @return int
+	 */
+	private static function count_posts( array $query_args ) {
+		$q = new \WP_Query(
+			array_merge(
+				array(
+					'post_status'            => 'publish',
+					'fields'                 => 'ids',
+					'posts_per_page'         => 1,
+					'no_found_rows'          => false,
+					'ignore_sticky_posts'    => true,
+					'update_post_meta_cache' => false,
+					'update_post_term_cache' => false,
+				),
+				$query_args
+			)
+		);
+		return (int) $q->found_posts;
+	}
+
+	/**
+	 * Published posts of a post type.
+	 *
+	 * @param string $post_type Post type.
+	 * @return int
+	 */
+	private static function count_post_type( $post_type ) {
+		$counts = wp_count_posts( $post_type );
+		return ( $counts && isset( $counts->publish ) ) ? (int) $counts->publish : 0;
+	}
+
+	/**
+	 * Terms of a taxonomy that have posts.
+	 *
+	 * @param string $taxonomy Taxonomy.
+	 * @return int
+	 */
+	private static function count_terms( $taxonomy ) {
+		$total = wp_count_terms(
+			array(
+				'taxonomy'   => $taxonomy,
+				'hide_empty' => true,
+			)
+		);
+		return is_wp_error( $total ) ? 0 : (int) $total;
+	}
+
+	/**
+	 * URLs of the sitemap files that cover $total items.
+	 *
+	 * One file when everything fits in a single sitemap, otherwise one URL per page
+	 * in the form /easy-sitemap/{base}/{n}.xml.
+	 *
+	 * @param string $single_slug Slug used when there is only one file.
+	 * @param string $paged_base  Base used for numbered pages.
+	 * @param int    $total       Number of items.
+	 * @return string[]
+	 */
+	private static function paged_sitemap_urls( $single_slug, $paged_base, $total ) {
+		$pages = max( 1, (int) ceil( $total / self::get_max_urls() ) );
+
+		if ( 1 === $pages ) {
+			return array( Sitemap_Controller::get_sitemap_url( $single_slug ) );
+		}
+
+		$urls = array();
+		for ( $n = 1; $n <= $pages; $n++ ) {
+			$urls[] = home_url( '/' . Sitemap_Controller::SITEMAP_SLUG . '/' . $paged_base . '/' . $n . '.xml' );
+		}
+		return $urls;
+	}
+
+	/**
+	 * Final (non-index) sitemap URLs that cover all posts, following the posts organization setting.
+	 *
+	 * @return string[]
+	 */
+	private static function get_post_sitemap_urls() {
+		$settings     = self::get_settings();
+		$organization = isset( $settings['posts_organization'] ) ? $settings['posts_organization'] : 'single';
+		$urls         = array();
+
+		if ( 'date' === $organization ) {
+			global $wpdb;
+
+			// Grouped aggregate over wp_posts; the result is cached as part of the generated XML.
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+			$months = $wpdb->get_results(
+				"SELECT YEAR(post_date) AS year, MONTH(post_date) AS month, COUNT(*) AS total
+				FROM {$wpdb->posts}
+				WHERE post_type = 'post' AND post_status = 'publish'
+				GROUP BY YEAR(post_date), MONTH(post_date)
+				ORDER BY year DESC, month DESC"
+			);
+			// phpcs:enable
+
+			foreach ( (array) $months as $m ) {
+				$base = 'posts-' . sprintf( '%04d-%02d', (int) $m->year, (int) $m->month );
+				$urls = array_merge( $urls, self::paged_sitemap_urls( $base, $base, (int) $m->total ) );
+			}
+		} elseif ( 'category' === $organization ) {
+			$categories = get_categories(
+				array(
+					'hide_empty' => true,
+					'orderby'    => 'name',
+					'order'      => 'ASC',
+				)
+			);
+
+			foreach ( $categories as $category ) {
+				// Only plain slugs can be routed.
+				if ( ! preg_match( '/^[a-z0-9-]+$/', $category->slug ) ) {
+					continue;
+				}
+				$base = 'posts-' . $category->slug;
+				$urls = array_merge( $urls, self::paged_sitemap_urls( $base, $base, (int) $category->count ) );
+			}
+		} else {
+			$urls = self::paged_sitemap_urls( 'posts-index', 'post', self::count_post_type( 'post' ) );
+		}
+
+		return $urls;
 	}
 
 	/**
 	 * Main sitemap index.
 	 *
+	 * It lists only final sitemaps. A sitemap index cannot reference another index,
+	 * so posts split by month or category are listed here directly.
+	 *
 	 * @return string
 	 */
 	public static function generate_sitemap_index() {
 		$settings = self::get_settings();
-		$xml      = self::get_xml_header( 'index' );
-		$count    = 0;
+		$urls     = array();
 
-		$base = array(
-			'posts-index' => 'enable_posts',
-			'pages'       => 'enable_pages',
-			'tags'        => 'enable_tags',
-			'categories'  => 'enable_categories',
-			'general'     => 'enable_general',
-			'news'        => 'enable_news',
-		);
+		$is_on = static function ( $key, $fallback = true ) use ( $settings ) {
+			return isset( $settings[ $key ] ) ? (bool) $settings[ $key ] : $fallback;
+		};
 
-		foreach ( $base as $type => $key ) {
-			$default = ( 'enable_news' === $key ) ? false : true;
-			$enabled = isset( $settings[ $key ] ) ? (bool) $settings[ $key ] : $default;
-			if ( $enabled ) {
-				$xml .= self::render_sitemap_entry( Sitemap_Controller::get_sitemap_url( $type ) );
-				++$count;
-			}
+		if ( $is_on( 'enable_posts' ) ) {
+			$urls = array_merge( $urls, self::get_post_sitemap_urls() );
+		}
+		if ( $is_on( 'enable_pages' ) ) {
+			$urls = array_merge( $urls, self::paged_sitemap_urls( 'pages', 'page', self::count_post_type( 'page' ) ) );
+		}
+		if ( $is_on( 'enable_tags' ) ) {
+			$urls = array_merge( $urls, self::paged_sitemap_urls( 'tags', 'tags', self::count_terms( 'post_tag' ) ) );
+		}
+		if ( $is_on( 'enable_categories' ) ) {
+			$urls = array_merge( $urls, self::paged_sitemap_urls( 'categories', 'categories', self::count_terms( 'category' ) ) );
+		}
+		if ( $is_on( 'enable_general' ) ) {
+			$urls[] = Sitemap_Controller::get_sitemap_url( 'general' );
+		}
+		if ( $is_on( 'enable_news', false ) ) {
+			$urls[] = Sitemap_Controller::get_sitemap_url( 'news' );
 		}
 
 		foreach ( self::get_enabled_post_types() as $pt ) {
 			if ( in_array( $pt, array( 'post', 'page' ), true ) ) {
 				continue;
 			}
-			$xml .= self::render_sitemap_entry( Sitemap_Controller::get_sitemap_url( $pt ) );
-			++$count;
+			$urls = array_merge( $urls, self::paged_sitemap_urls( $pt, $pt, self::count_post_type( $pt ) ) );
 		}
 
+		$xml = self::get_xml_header( 'index' );
+		foreach ( $urls as $url ) {
+			$xml .= self::render_sitemap_entry( $url );
+		}
 		$xml .= self::get_xml_footer( 'index' );
 
-		self::set_last_count( $count );
+		self::set_last_count( count( $urls ) );
 		return $xml;
 	}
 
@@ -600,7 +762,11 @@ class XML_Renderer {
 	}
 
 	/**
-	 * Posts index: a single sitemap, or an index split by month/category.
+	 * Legacy posts URL (/easy-sitemap/posts-index.xml).
+	 *
+	 * With a single posts sitemap this serves its first page. When posts are split by
+	 * month or category it serves an index of those sitemaps (it is not referenced
+	 * from the main index, which would be a nested index).
 	 *
 	 * @return string
 	 */
@@ -609,58 +775,27 @@ class XML_Renderer {
 		$organization = isset( $settings['posts_organization'] ) ? $settings['posts_organization'] : 'single';
 
 		if ( 'date' !== $organization && 'category' !== $organization ) {
-			return self::generate_posts_sitemap();
+			return self::generate_post_type_sitemap( 'post', 1 );
 		}
 
-		$xml   = self::get_xml_header( 'index' );
-		$count = 0;
-
-		if ( 'date' === $organization ) {
-			global $wpdb;
-
-			// Grouped aggregate over wp_posts; the result is cached as part of the generated XML.
-			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-			$dates = $wpdb->get_results(
-				"SELECT YEAR(post_date) AS year, MONTH(post_date) AS month, MAX(post_modified_gmt) AS lastmod
-				FROM {$wpdb->posts}
-				WHERE post_type = 'post' AND post_status = 'publish'
-				GROUP BY YEAR(post_date), MONTH(post_date)
-				ORDER BY year DESC, month DESC"
-			);
-			// phpcs:enable
-
-			foreach ( (array) $dates as $date ) {
-				$url  = home_url( '/' . Sitemap_Controller::SITEMAP_SLUG . '/posts-' . sprintf( '%04d-%02d', (int) $date->year, (int) $date->month ) . '.xml' );
-				$xml .= self::render_sitemap_entry( $url, self::format_lastmod( $date->lastmod ) );
-				++$count;
-			}
-		} else {
-			$categories = get_categories(
-				array(
-					'hide_empty' => true,
-					'orderby'    => 'name',
-					'order'      => 'ASC',
-				)
-			);
-
-			foreach ( $categories as $category ) {
-				$xml .= self::render_sitemap_entry( Sitemap_Controller::get_sitemap_url( 'posts-' . $category->slug ) );
-				++$count;
-			}
+		$urls = self::get_post_sitemap_urls();
+		$xml  = self::get_xml_header( 'index' );
+		foreach ( $urls as $url ) {
+			$xml .= self::render_sitemap_entry( $url );
 		}
-
 		$xml .= self::get_xml_footer( 'index' );
-		self::set_last_count( $count );
+
+		self::set_last_count( count( $urls ) );
 		return $xml;
 	}
 
 	/**
-	 * Single sitemap with all posts.
+	 * Single sitemap with all posts (first page).
 	 *
 	 * @return string
 	 */
 	public static function generate_posts_sitemap() {
-		return self::generate_post_type_sitemap( 'post' );
+		return self::generate_post_type_sitemap( 'post', 1 );
 	}
 
 	/**
@@ -668,9 +803,10 @@ class XML_Renderer {
 	 *
 	 * @param int $year  Year.
 	 * @param int $month Month.
+	 * @param int $page  Page number.
 	 * @return string
 	 */
-	public static function generate_posts_by_date( $year, $month ) {
+	public static function generate_posts_by_date( $year, $month, $page = 1 ) {
 		return self::render_posts_urlset(
 			array(
 				'post_type'  => 'post',
@@ -681,7 +817,8 @@ class XML_Renderer {
 					),
 				),
 			),
-			'0.6'
+			'0.6',
+			$page
 		);
 	}
 
@@ -689,13 +826,13 @@ class XML_Renderer {
 	 * Posts of one category.
 	 *
 	 * @param string $cat_slug Category slug.
+	 * @param int    $page     Page number.
 	 * @return string
 	 */
-	public static function generate_posts_by_category( $cat_slug ) {
+	public static function generate_posts_by_category( $cat_slug, $page = 1 ) {
 		$cat = get_category_by_slug( sanitize_title( $cat_slug ) );
 		if ( ! $cat ) {
-			self::set_last_count( 0 );
-			return self::get_xml_header() . self::get_xml_footer();
+			return '';
 		}
 
 		return self::render_posts_urlset(
@@ -703,7 +840,8 @@ class XML_Renderer {
 				'post_type' => 'post',
 				'cat'       => (int) $cat->term_id,
 			),
-			'0.6'
+			'0.6',
+			$page
 		);
 	}
 
@@ -715,12 +853,15 @@ class XML_Renderer {
 	 */
 	public static function generate_post_type_index( $post_type ) {
 		$post_type = sanitize_key( $post_type );
+		$urls      = self::paged_sitemap_urls( $post_type, $post_type, self::count_post_type( $post_type ) );
 
-		$xml  = self::get_xml_header( 'index' );
-		$xml .= self::render_sitemap_entry( Sitemap_Controller::get_sitemap_url( $post_type ) );
+		$xml = self::get_xml_header( 'index' );
+		foreach ( $urls as $url ) {
+			$xml .= self::render_sitemap_entry( $url );
+		}
 		$xml .= self::get_xml_footer( 'index' );
 
-		self::set_last_count( 1 );
+		self::set_last_count( count( $urls ) );
 		return $xml;
 	}
 
@@ -728,31 +869,35 @@ class XML_Renderer {
 	 * Sitemap for one post type.
 	 *
 	 * @param string $post_type Post type.
+	 * @param int    $page      Page number.
 	 * @return string
 	 */
-	public static function generate_post_type_sitemap( $post_type ) {
+	public static function generate_post_type_sitemap( $post_type, $page = 1 ) {
 		return self::render_posts_urlset(
 			array( 'post_type' => sanitize_key( $post_type ) ),
-			'post' === $post_type ? '0.6' : '0.5'
+			'post' === $post_type ? '0.6' : '0.5',
+			$page
 		);
 	}
 
 	/**
 	 * Pages sitemap.
 	 *
+	 * @param int $page Page number.
 	 * @return string
 	 */
-	public static function generate_pages_sitemap() {
-		return self::generate_post_type_sitemap( 'page' );
+	public static function generate_pages_sitemap( $page = 1 ) {
+		return self::generate_post_type_sitemap( 'page', $page );
 	}
 
 	/**
 	 * Render a term archive sitemap.
 	 *
 	 * @param string $taxonomy Taxonomy.
+	 * @param int    $page     Page number.
 	 * @return string
 	 */
-	private static function generate_terms_sitemap( $taxonomy ) {
+	private static function generate_terms_sitemap( $taxonomy, $page = 1 ) {
 		$xml   = self::get_xml_header( 'standard', false, false );
 		$count = 0;
 		$max   = self::get_max_urls();
@@ -761,13 +906,16 @@ class XML_Renderer {
 			array(
 				'taxonomy'   => $taxonomy,
 				'hide_empty' => true,
+				'orderby'    => 'term_id',
+				'order'      => 'ASC',
 				'number'     => $max,
+				'offset'     => ( max( 1, (int) $page ) - 1 ) * $max,
 			)
 		);
 
 		if ( ! is_wp_error( $terms ) ) {
-			if ( count( $terms ) >= $max ) {
-				self::$truncated = true;
+			if ( $page > 1 && empty( $terms ) ) {
+				return '';
 			}
 			foreach ( $terms as $term ) {
 				$link = get_term_link( $term );
@@ -791,19 +939,21 @@ class XML_Renderer {
 	/**
 	 * Tags sitemap.
 	 *
+	 * @param int $page Page number.
 	 * @return string
 	 */
-	public static function generate_tags_sitemap() {
-		return self::generate_terms_sitemap( 'post_tag' );
+	public static function generate_tags_sitemap( $page = 1 ) {
+		return self::generate_terms_sitemap( 'post_tag', $page );
 	}
 
 	/**
 	 * Categories sitemap.
 	 *
+	 * @param int $page Page number.
 	 * @return string
 	 */
-	public static function generate_categories_sitemap() {
-		return self::generate_terms_sitemap( 'category' );
+	public static function generate_categories_sitemap( $page = 1 ) {
+		return self::generate_terms_sitemap( 'category', $page );
 	}
 
 	/**

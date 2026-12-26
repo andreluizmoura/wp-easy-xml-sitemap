@@ -75,6 +75,25 @@ class Sitemap_Controller {
 			'top'
 		);
 
+		// Numbered pages: /easy-sitemap/{base}/{n}.xml (sitemaps larger than the URL limit are split).
+		add_rewrite_rule(
+			'^' . $slug . '/posts-([0-9]{4})-([0-9]{2})/([0-9]+)\.xml$',
+			'index.php?easy_sitemap_type=posts-date&easy_sitemap_year=$matches[1]&easy_sitemap_month=$matches[2]&easy_sitemap_page=$matches[3]',
+			'top'
+		);
+
+		add_rewrite_rule(
+			'^' . $slug . '/posts-([a-z0-9-]+)/([0-9]+)\.xml$',
+			'index.php?easy_sitemap_type=posts-category&easy_sitemap_cat=$matches[1]&easy_sitemap_page=$matches[2]',
+			'top'
+		);
+
+		add_rewrite_rule(
+			'^' . $slug . '/([a-z0-9_-]+)/([0-9]+)\.xml$',
+			'index.php?easy_sitemap_type=generic&easy_sitemap_generic=$matches[1]&easy_sitemap_page=$matches[2]',
+			'top'
+		);
+
 		add_rewrite_rule(
 			'^' . $slug . '/posts-([a-z0-9-]+)\.xml$',
 			'index.php?easy_sitemap_type=posts-category&easy_sitemap_cat=$matches[1]',
@@ -109,6 +128,7 @@ class Sitemap_Controller {
 		$vars[] = 'easy_sitemap_cat';
 		$vars[] = 'easy_sitemap_post_type';
 		$vars[] = 'easy_sitemap_generic';
+		$vars[] = 'easy_sitemap_page';
 		return $vars;
 	}
 
@@ -120,6 +140,8 @@ class Sitemap_Controller {
 		if ( empty( $type ) ) {
 			return;
 		}
+
+		$page = min( 100000, max( 1, (int) get_query_var( 'easy_sitemap_page', 1 ) ) );
 
 		switch ( $type ) {
 			case 'sitemap-index':
@@ -144,6 +166,7 @@ class Sitemap_Controller {
 					array(
 						'year'  => (int) $year,
 						'month' => (int) $month,
+						'page'  => $page,
 					)
 				);
 				break;
@@ -153,7 +176,13 @@ class Sitemap_Controller {
 				if ( ! $this->is_post_type_enabled( 'post' ) || empty( $slug ) || ! get_category_by_slug( $slug ) ) {
 					$this->send_404();
 				}
-				$this->serve_sitemap( 'posts-category', array( 'cat' => $slug ) );
+				$this->serve_sitemap(
+					'posts-category',
+					array(
+						'cat'  => $slug,
+						'page' => $page,
+					)
+				);
 				break;
 
 			case 'posttype-index':
@@ -174,7 +203,11 @@ class Sitemap_Controller {
 					if ( ! $this->is_sitemap_enabled( $generic ) ) {
 						$this->send_404();
 					}
-					$this->serve_sitemap( $generic );
+					// General and news sitemaps are never split.
+					if ( $page > 1 && in_array( $generic, array( 'general', 'news' ), true ) ) {
+						$this->send_404();
+					}
+					$this->serve_sitemap( $generic, array( 'page' => $page ) );
 					break;
 				}
 
@@ -182,7 +215,13 @@ class Sitemap_Controller {
 					if ( ! $this->is_post_type_enabled( $generic ) ) {
 						$this->send_404();
 					}
-					$this->serve_sitemap( 'posttype', array( 'post_type' => $generic ) );
+					$this->serve_sitemap(
+						'posttype',
+						array(
+							'post_type' => $generic,
+							'page'      => $page,
+						)
+					);
 					break;
 				}
 
@@ -224,6 +263,11 @@ class Sitemap_Controller {
 			$cache_key .= '-' . sanitize_key( (string) $args['post_type'] );
 		}
 
+		$page = isset( $args['page'] ) ? max( 1, (int) $args['page'] ) : 1;
+		if ( $page > 1 ) {
+			$cache_key .= '-p' . $page;
+		}
+
 		$xml = Cache::get( $cache_key );
 
 		if ( false === $xml ) {
@@ -234,10 +278,13 @@ class Sitemap_Controller {
 
 			$duration_ms = (int) round( ( microtime( true ) - $start ) * 1000 );
 
-			if ( ! empty( $xml ) ) {
-				Cache::set( $cache_key, $xml );
-				self::record_generation_stat( XML_Renderer::get_last_count(), $duration_ms, XML_Renderer::was_truncated() );
+			if ( '' === $xml ) {
+				// Unknown category or a page number past the last page.
+				$this->send_404();
 			}
+
+			Cache::set( $cache_key, $xml );
+			self::record_generation_stat( XML_Renderer::get_last_count(), $duration_ms );
 		}
 
 		self::record_hit_stat( $type );
@@ -255,21 +302,23 @@ class Sitemap_Controller {
 	 * @return string
 	 */
 	private function generate_sitemap_xml( $type, $args = array() ) {
+		$page = isset( $args['page'] ) ? max( 1, (int) $args['page'] ) : 1;
+
 		switch ( $type ) {
 			case 'sitemap-index':
 				return XML_Renderer::generate_sitemap_index();
 			case 'posts-index':
 				return XML_Renderer::generate_posts_index();
 			case 'posts-date':
-				return XML_Renderer::generate_posts_by_date( (int) $args['year'], (int) $args['month'] );
+				return XML_Renderer::generate_posts_by_date( (int) $args['year'], (int) $args['month'], $page );
 			case 'posts-category':
-				return XML_Renderer::generate_posts_by_category( (string) $args['cat'] );
+				return XML_Renderer::generate_posts_by_category( (string) $args['cat'], $page );
 			case 'pages':
-				return XML_Renderer::generate_pages_sitemap();
+				return XML_Renderer::generate_pages_sitemap( $page );
 			case 'tags':
-				return XML_Renderer::generate_tags_sitemap();
+				return XML_Renderer::generate_tags_sitemap( $page );
 			case 'categories':
-				return XML_Renderer::generate_categories_sitemap();
+				return XML_Renderer::generate_categories_sitemap( $page );
 			case 'general':
 				return XML_Renderer::generate_general_sitemap();
 			case 'news':
@@ -277,7 +326,7 @@ class Sitemap_Controller {
 			case 'posttype-index':
 				return XML_Renderer::generate_post_type_index( (string) $args['post_type'] );
 			case 'posttype':
-				return XML_Renderer::generate_post_type_sitemap( (string) $args['post_type'] );
+				return XML_Renderer::generate_post_type_sitemap( (string) $args['post_type'], $page );
 			default:
 				return '';
 		}
@@ -389,9 +438,8 @@ class Sitemap_Controller {
 	 *
 	 * @param int  $total_urls  Number of entries.
 	 * @param int  $duration_ms Generation time.
-	 * @param bool $truncated   Whether the URL limit was reached.
 	 */
-	public static function record_generation_stat( $total_urls, $duration_ms, $truncated = false ) {
+	public static function record_generation_stat( $total_urls, $duration_ms ) {
 		$stats = get_option( self::STATS_NAME, array() );
 		if ( ! is_array( $stats ) ) {
 			$stats = array();
@@ -399,7 +447,6 @@ class Sitemap_Controller {
 		$stats['last_generated']  = current_time( 'mysql' );
 		$stats['last_total_urls'] = (int) $total_urls;
 		$stats['last_gen_time']   = (int) $duration_ms;
-		$stats['last_truncated']  = (bool) $truncated;
 		update_option( self::STATS_NAME, $stats, false );
 	}
 
