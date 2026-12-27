@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.1] - 2026-12-27
+
+### Removed
+- `news:genres` and `news:keywords` from the Google News sitemap; Google no longer supports them (the sitemap now only outputs publication, publication date and title)
+
+---
+
 ## [2.3.0] - 2026-12-26
 
 ### Fixed

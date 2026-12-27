@@ -6,7 +6,7 @@ Donate link: https://ko-fi.com/andremouradev
 Tags: sitemap, xml sitemap, seo, image sitemap, video sitemap
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 2.3.0
+Stable tag: 2.3.1
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -36,7 +36,7 @@ Main sitemap index URL: `/sitemap.xml`
 * Automatic splitting of any sitemap into several files when it exceeds the URLs-per-file limit (Settings → Advanced)
 * Image sitemap extension: featured images and images found in post content
 * Video sitemap extension (conservative): YouTube embeds, self-hosted video and Vimeo, only when a reliable thumbnail is available
-* Google News sitemap (optional)
+* Google News sitemap (optional), using only the tags Google supports: publication, publication date and title
 * Status page with technical sitemap statistics
 * WP-CLI commands: status, regenerate, clear-cache
 * robots.txt integration (adds the sitemap URL to the virtual robots.txt)
@@ -113,6 +113,9 @@ Go to Settings → Permalinks and click "Save Changes", or use the "Regenerate A
 
 == Changelog ==
 
+= 2.3.1 =
+* Removed: `news:genres` and `news:keywords` from the Google News sitemap; Google no longer supports them
+
 = 2.3.0 =
 * Fixed: Google Search Console reported "Nested sitemap index" when posts were split by month or category; the main index now lists only final sitemaps
 * Added: automatic splitting of every sitemap (posts, pages, custom post types, tags, categories) into numbered files, so sites with hundreds of thousands of posts are fully covered
@@ -164,6 +167,9 @@ Go to Settings → Permalinks and click "Save Changes", or use the "Regenerate A
 * Initial release
 
 == Upgrade Notice ==
+
+= 2.3.1 =
+The Google News sitemap no longer outputs the unsupported genres and keywords tags. Includes the 2.3.0 changes: large sites are now split into several sitemap files and the "Nested sitemap index" error is fixed. After updating, submit only /sitemap.xml.
 
 = 2.3.0 =
 Large sites are now fully covered (sitemaps are split into several files) and the "Nested sitemap index" error in Google Search Console is fixed. After updating, submit only /sitemap.xml.

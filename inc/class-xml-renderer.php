@@ -279,13 +279,6 @@ class XML_Renderer {
 		if ( ! empty( $news_data['title'] ) ) {
 			$xml .= "\t\t\t<news:title>" . self::xml_text( $news_data['title'] ) . "</news:title>\n";
 		}
-		if ( ! empty( $news_data['genres'] ) ) {
-			$xml .= "\t\t\t<news:genres>" . self::xml_text( $news_data['genres'] ) . "</news:genres>\n";
-		}
-		if ( ! empty( $news_data['keywords'] ) ) {
-			$xml .= "\t\t\t<news:keywords>" . self::xml_text( $news_data['keywords'] ) . "</news:keywords>\n";
-		}
-
 		$xml .= "\t\t</news:news>\n";
 		$xml .= "\t</url>\n";
 		return $xml;
@@ -1004,7 +997,7 @@ class XML_Renderer {
 				'order'                  => 'DESC',
 				'no_found_rows'          => true,
 				'update_post_meta_cache' => true,
-				'update_post_term_cache' => true,
+				'update_post_term_cache' => false,
 			)
 		);
 
@@ -1020,17 +1013,6 @@ class XML_Renderer {
 				continue;
 			}
 
-			$keywords = array();
-			$tags     = get_the_tags( $post->ID );
-			if ( $tags ) {
-				foreach ( $tags as $t ) {
-					$keywords[] = $t->name;
-					if ( count( $keywords ) >= 10 ) {
-						break;
-					}
-				}
-			}
-
 			$date = $post->post_date_gmt && 0 !== strpos( $post->post_date_gmt, '0000-00-00' ) ? $post->post_date_gmt : $post->post_date;
 
 			$entry = self::render_news_url(
@@ -1040,8 +1022,6 @@ class XML_Renderer {
 					'language'         => $language,
 					'publication_date' => gmdate( 'c', strtotime( $date ) ),
 					'title'            => wp_strip_all_tags( get_the_title( $post ) ),
-					'genres'           => 'Blog',
-					'keywords'         => implode( ', ', $keywords ),
 				)
 			);
 			if ( '' === $entry ) {
